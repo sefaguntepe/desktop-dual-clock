@@ -38,7 +38,9 @@ shift, which is where most mistakes happen.
   installer and no registry keys
 - **Desktop-level** — never steals focus, never covers your work, stays below
   every window
-- **Drag anywhere**, adjustable background opacity, position remembered
+- **Drag anywhere**, adjustable background opacity, position remembered — even
+  while its monitor is unplugged: the clock moves to the primary screen and goes
+  back when the monitor returns
 
 ![Planning mode](docs/planning.png)
 

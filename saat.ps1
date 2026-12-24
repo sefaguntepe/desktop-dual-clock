@@ -1303,6 +1303,21 @@ function Set-VarsayilanKonum {
     Set-PencereKonumu -Sol ([Math]::Max(0, [System.Windows.SystemParameters]::PrimaryScreenWidth - $g - 28)) -Ust 28
 }
 
+# Pencereyi KAYITLI konuma koyar; orası şu an görünmüyorsa geçici olarak sağ
+# üste alır. Kayıt bilerek değiştirilmiyor: çıkarılan ekran geri takılınca aynı
+# işlev pencereyi eski yerine döndürüyor. Kaydı yalnızca kullanıcı değiştirir
+# (sürükleme, "Konumu sıfırla").
+function Set-KayitliKonum {
+    $win.UpdateLayout()   # ekran denetimi gerçek pencere boyutuna bakıyor
+    if ($null -ne $script:Ayar.sol -and $null -ne $script:Ayar.ust -and `
+        $null -ne (Get-EkranSiniri -Sol $script:Ayar.sol -Ust $script:Ayar.ust)) {
+        Set-PencereKonumu -Sol $script:Ayar.sol -Ust $script:Ayar.ust
+        Update-GorunenKonum
+    } else {
+        Set-VarsayilanKonum
+    }
+}
+
 $script:surukle = $null
 
 # Sürüklemenin TEK bitiş yolu. Yakalama kaybolunca (Alt+Tab, sistem penceresi)
@@ -1554,22 +1569,15 @@ try {
 # oradan KURTARMANIN YOLU YOK: görev çubuğunda görünmüyor, Alt+Tab'de yok, sağ
 # tık menüsüne ulaşmak için üzerine tıklamak gerekiyor, tek-örnek kilidi
 # yüzünden yeniden açmak da işe yaramıyor. Geriye ayarlar.json'ı elle silmek
-# kalıyordu. Ekran düzeni her değiştiğinde konumu yeniden doğruluyoruz.
+# kalıyordu. Ekran düzeni her değiştiğinde konumu yeniden doğruluyoruz; ekran
+# geri gelince saat de eski yerine dönüyor (bkz. Set-KayitliKonum).
 $script:EkranIzleyici = $null
 try {
     $script:EkranIzleyici = [System.EventHandler]{
         param($gonderen, $olay)
         $win.Dispatcher.BeginInvoke([Action]{
-            if ($null -eq (Get-EkranSiniri -Sol $script:KonumSol -Ust $script:KonumUst)) {
-                Write-Tani ("ekran duzeni degisti; pencere disarida ({0},{1}) -> sifirlaniyor" -f `
-                            $script:KonumSol, $script:KonumUst)
-                Set-VarsayilanKonum
-                $script:Ayar.sol = $script:KonumSol
-                $script:Ayar.ust = $script:KonumUst
-                Save-Ayarlar -Ayar $script:Ayar
-            } else {
-                Update-GorunenKonum   # çözünürlük küçüldüyse kenardan taşmasın
-            }
+            Set-KayitliKonum
+            Write-Tani ("ekran duzeni degisti -> {0},{1}" -f $win.Left, $win.Top)
         }) | Out-Null
     }
     [Microsoft.Win32.SystemEvents]::add_DisplaySettingsChanged($script:EkranIzleyici)
@@ -1646,16 +1654,7 @@ $win.Add_ContentRendered({
     Write-Tani ("OZTEST simdi      : {0}" -f (Get-OztestDurum))
 })
 
-$win.Add_SourceInitialized({
-    $win.UpdateLayout()   # ekran denetimi gerçek pencere boyutuna bakıyor
-    if ($null -ne $script:Ayar.sol -and $null -ne $script:Ayar.ust -and `
-        $null -ne (Get-EkranSiniri -Sol $script:Ayar.sol -Ust $script:Ayar.ust)) {
-        Set-PencereKonumu -Sol $script:Ayar.sol -Ust $script:Ayar.ust
-        Update-GorunenKonum
-    } else {
-        Set-VarsayilanKonum
-    }
-})
+$win.Add_SourceInitialized({ Set-KayitliKonum })
 
 $win.Add_ContentRendered({
     Write-Tani ("ContentRendered oncesi: WPF Left={0} Top={1}" -f $win.Left, $win.Top)

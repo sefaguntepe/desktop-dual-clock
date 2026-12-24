@@ -170,7 +170,9 @@ tüm kontroller fare tabanlı.
 
 ## Etkileşim
 
-- **Sürükle:** sol tuşla tut ve taşı; bırakınca konum kaydedilir.
+- **Sürükle:** sol tuşla tut ve taşı; bırakınca konum kaydedilir. Saatin durduğu
+  ekran çıkarılırsa saat geçici olarak sağ üste gelir, ekran geri takılınca eski
+  yerine döner.
 - **Sağ tık:**
   - **Şablon:** Apple Otomatik (sistemi izler), Apple Koyu (macOS), Apple Açık,
     Kehribar, Neon Akrilik, Klasik Koyu

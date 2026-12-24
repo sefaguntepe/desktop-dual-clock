@@ -7,7 +7,10 @@
     açar; ayarlarınıza ve çalışan saate dokunmaz. Senaryolar birlikte koşar, bu
     sırada ekranda birkaç saniyeliğine saat pencereleri görünür.
 #>
-param([string]$Betik)
+param(
+    [string]$Betik,
+    [string]$Sadece = '*'   # yalnızca adı uyan senaryolar, ör. -Sadece 'konum-*'
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not $Betik) { $Betik = Join-Path (Split-Path -Parent $PSScriptRoot) 'saat.ps1' }
@@ -102,12 +105,32 @@ foreach ($c in @(@('2027-10-31T00:10:00Z', '00:15'), @('2027-10-31T00:50:00Z', '
 
     @{ Ad = 'ekran-degisimi'; Ayar = '{"sol":300,"ust":200}'; Govde = @'
 $bosalt = { $win.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) }
-$script:EkranIzleyici.Invoke($null, [EventArgs]::Empty); & $bosalt
-Beklenen 'gorunen pencere yerinde kalir' ($win.Left -eq 300 -and $win.Top -eq 200) "$($win.Left),$($win.Top)"
-Set-PencereKonumu -Sol -9000 -Ust 200
-$script:EkranIzleyici.Invoke($null, [EventArgs]::Empty); & $bosalt
-$beklenen = [System.Windows.SystemParameters]::PrimaryScreenWidth - $win.ActualWidth - 28
-Beklenen 'disarida kalan pencere geri gelir' ([Math]::Abs($win.Left - $beklenen) -lt 1 -and $win.Top -eq 28) "$($win.Left),$($win.Top)"
+function Kayit { $k = Get-Content $AyarDosya -Raw -Encoding UTF8 | ConvertFrom-Json; "$($k.sol),$($k.ust)" }
+function Yer { "$($win.Left),$($win.Top)" }
+$degisti = { $script:EkranIzleyici.Invoke($null, [EventArgs]::Empty); & $bosalt }
+$varsayilan = "$([System.Windows.SystemParameters]::PrimaryScreenWidth - $win.ActualWidth - 28),28"
+
+& $degisti
+Beklenen 'gorunen pencere yerinde kalir' ((Yer) -eq '300,200') (Yer)
+
+# Ekranın çıkarılmasını taklit et: x < 1000 bölgesi hiçbir ekranda değil.
+$asil = ${function:Get-EkranSiniri}
+${function:script:Get-EkranSiniri} = { param([double]$Sol, [double]$Ust) if ($Sol -ge 1000) { & $asil -Sol $Sol -Ust $Ust } }
+& $degisti
+Beklenen 'ekran cikinca saat gorunur yere gelir' ((Yer) -eq $varsayilan) (Yer)
+Save-Ayarlar -Ayar $script:Ayar   # bu sırada tema vb. değişirse
+Beklenen 'ekran yokken kayitli konum korunur' ((Kayit) -eq '300,200') (Kayit)
+
+${function:script:Get-EkranSiniri} = $asil
+& $degisti
+Beklenen 'ekran geri gelince saat eski yerine doner' ((Yer) -eq '300,200') (Yer)
+
+# Kullanıcı ekran yokken saati taşırsa yeni yer geçerlidir.
+$script:surukle = @{ mx = 0; my = 0; sol = 300.0; ust = 200.0 }
+Set-PencereKonumu -Sol 1200 -Ust 300
+Complete-Surukleme
+& $degisti
+Beklenen 'elle tasinan yer eskisinin yerine gecer' ((Yer) -eq '1200,300' -and (Kayit) -eq '1200,300') "$(Yer) / $(Kayit)"
 '@ }
 
     @{ Ad = 'surukleme'; Ayar = '{"sol":300,"ust":200}'; Govde = @'
@@ -201,11 +224,11 @@ $TestOnce = [TestK.W]::IsWindowVisible($TestKonsol)
 $basarisiz = 0; $gecen = 0
 $kosular = @()
 try {
-    $kosular += Test-Konsol -Ortak $true
-    $kosular += Test-Konsol -Ortak $false
+    if ('konsol-ortak' -like $Sadece) { $kosular += Test-Konsol -Ortak $true }
+    if ('konsol-kendi' -like $Sadece) { $kosular += Test-Konsol -Ortak $false }
     # Makineyi zorlamamak için eşzamanlı senaryo sayısı çekirdekle sınırlı.
     $enCok = [Math]::Max(2, [Math]::Min(8, [Environment]::ProcessorCount - 2))
-    foreach ($s in $Senaryolar) {
+    foreach ($s in $Senaryolar | Where-Object { $_.Ad -like $Sadece }) {
         while (@($kosular | Where-Object { -not $_.Surec.HasExited }).Count -ge $enCok) { Start-Sleep -Milliseconds 100 }
         $kosular += Start-Senaryo $s
     }
