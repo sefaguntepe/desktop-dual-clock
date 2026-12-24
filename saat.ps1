@@ -61,6 +61,19 @@ Add-Type -Namespace Widget -Name Win32 -MemberDefinition @'
     [DllImport("kernel32.dll")]
     public static extern bool FreeConsole();
 
+    [DllImport("kernel32.dll")]
+    public static extern uint GetConsoleProcessList(uint[] liste, uint boy);
+
+    // Pencerenin bulundugu ekranin sinirlari. Bkz. Get-EkranSiniri.
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO mi);
+
 '@
 }
 
@@ -74,11 +87,18 @@ Add-Type -Namespace Widget -Name Win32 -MemberDefinition @'
 #
 # İki adım birden: klasik conhost için pencereyi gizle, Windows Terminal için
 # konsolu tamamen bırak. Saat penceresi WPF; konsola hiç ihtiyacı yok.
+#
+# Gizleme YALNIZCA konsol bize aitse yapılıyor. Betik kullanıcının açık duran
+# cmd/PowerShell penceresinden çalıştırıldıysa konsolda o kabuk da var; pencereyi
+# gizlemek kullanıcının kendi terminalini geri dönüşsüz yok ederdi.
 function Hide-Konsol {
     try {
         $konsol = [Widget.Win32]::GetConsoleWindow()
         if ($konsol -eq [IntPtr]::Zero) { return }
-        [void][Widget.Win32]::ShowWindow($konsol, 0)   # SW_HIDE
+        $surecler = New-Object 'uint32[]' 4
+        if ([Widget.Win32]::GetConsoleProcessList($surecler, 4) -le 1) {
+            [void][Widget.Win32]::ShowWindow($konsol, 0)   # SW_HIDE
+        }
         [void][Widget.Win32]::FreeConsole()
     } catch { }
 }
@@ -166,13 +186,18 @@ try {
 }
 if (-not $kilitAlindi) { exit 0 }   # zaten açık
 
+# "Yok" zemini tam sıfır alfa DEĞİL: katmanlı pencerede alfa 0 olan pikselde
+# Windows tıklamayı alttaki pencereye geçirir; sağ tık ve sürükleme yalnızca
+# harflerin üstünde çalışıyordu. 1/255 gözle görülmez ama tıklamayı tutar.
+$ZEMIN_YOK = '#01000000'
+
 $SABLONLAR = [ordered]@{
     'apple-dark' = @{
         Ad = 'apple-dark'
         KoseYaricap = 22
         KenarlikKalinlik = 1
         KenarlikFirca = '#38FFFFFF'
-        BgYok = '#00000000'
+        BgYok = $ZEMIN_YOK
         BgHafif = '#731C1C1E'
         BgKoyu = '#CC1C1C1E'
         GolgeRenk = '#FF000000'
@@ -196,7 +221,7 @@ $SABLONLAR = [ordered]@{
         KoseYaricap = 22
         KenarlikKalinlik = 1
         KenarlikFirca = '#40FFFFFF'
-        BgYok = '#00000000'
+        BgYok = $ZEMIN_YOK
         BgHafif = '#D9F2F2F7'
         BgKoyu = '#F2F2F7'
         GolgeRenk = '#FF000000'
@@ -223,7 +248,7 @@ $SABLONLAR = [ordered]@{
         KoseYaricap = 14
         KenarlikKalinlik = 1
         KenarlikFirca = '#6600E5FF'
-        BgYok = '#00000000'
+        BgYok = $ZEMIN_YOK
         BgHafif = '#E608090C'
         BgKoyu = '#F208090C'
         GolgeRenk = '#FF00E5FF'
@@ -247,7 +272,7 @@ $SABLONLAR = [ordered]@{
         KoseYaricap = 16
         KenarlikKalinlik = 0
         KenarlikFirca = '#00000000'
-        BgYok = '#00000000'
+        BgYok = $ZEMIN_YOK
         BgHafif = '#59000000'
         BgKoyu = '#A6000000'
         GolgeRenk = '#FF000000'
@@ -274,7 +299,7 @@ $SABLONLAR = [ordered]@{
         KoseYaricap = 18
         KenarlikKalinlik = 1
         KenarlikFirca = '#3DFFB86C'
-        BgYok = '#00000000'
+        BgYok = $ZEMIN_YOK
         BgHafif = '#8C1A1410'
         BgKoyu = '#D91A1410'
         GolgeRenk = '#FF000000'
@@ -342,6 +367,15 @@ function Get-Ayarlar {
         } catch {
             # Bozuk ayar dosyası widget'ı engellemesin — varsayılana dön.
         }
+    }
+    # JSON geçerli olsa da konum sayı olmayabilir ("abc", dizi, NaN); öyleyse
+    # kayıtlı konum yok say. ("-not -lt" biçimi NaN'ı da eler. $null atlanıyor,
+    # çünkü PowerShell'de `$null -as [double]` 0 verir: "konum yok" 0,0 olurdu.)
+    foreach ($k in @('sol', 'ust')) {
+        if ($null -eq $vars[$k]) { continue }
+        $sayi = $vars[$k] -as [double]
+        if ($null -eq $sayi -or -not ([Math]::Abs($sayi) -lt 100000)) { $sayi = $null }
+        $vars[$k] = $sayi
     }
     [pscustomobject]$vars
 }
@@ -1042,16 +1076,6 @@ $script:PlanModu  = $false
 # o gece saatlerin gerçekten yaptığı şey.
 $script:PlanUtc = $null       # Kind = Utc
 
-# Duvar saatini güvenle UTC'ye çevirir: geçersiz saat (ileri alma gecesinde
-# yaşanmayan saat) bir saat ileri alınır. Yalnızca "şimdi" ve gün adımı gibi
-# duvar saatinden AN üretmek gereken yerlerde kullanılır.
-function ConvertTo-UtcGuvenli {
-    param([datetime]$Yerel, $Dilim)
-    $u = [DateTime]::SpecifyKind($Yerel, [DateTimeKind]::Unspecified)
-    if ($Dilim.IsInvalidTime($u)) { $u = $u.AddHours(1) }
-    return [TimeZoneInfo]::ConvertTimeToUtc($u, $Dilim)
-}
-
 function Get-YuvarlaOnBes {
     param([datetime]$T)
     $kalan = $T.Minute % 15
@@ -1060,12 +1084,16 @@ function Get-YuvarlaOnBes {
 }
 
 function Reset-PlanZamani {
-    $dilim = $script:TzUst
-    $simdi = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $dilim)
+    param([datetime]$Simdi = [DateTime]::UtcNow)   # Kind = Utc
+    $yerel = [TimeZoneInfo]::ConvertTimeFromUtc($Simdi, $script:TzUst)
     # Yuvarlama ÜST SATIRIN duvar saatinde yapılıyor — ayarlanan satır o.
     # (Yarım saatlik ofsetli şehirlerde — Delhi +5:30 — alt satır :15/:45'e
     # düşer; bu doğrudur.)
-    $script:PlanUtc = ConvertTo-UtcGuvenli -Yerel (Get-YuvarlaOnBes -T $simdi) -Dilim $dilim
+    #
+    # Yuvarlanmış duvar saati UTC'ye geri ÇEVRİLMİYOR, yalnızca yuvarlama payı
+    # an'a ekleniyor: geri alma gecesinde tekrar eden saatte çevrim hep ikinci
+    # tekrarı seçer ve "şimdi" bir saat ileri kayardı.
+    $script:PlanUtc = $Simdi + ((Get-YuvarlaOnBes -T $yerel) - $yerel)
 }
 
 function Set-PlanModu {
@@ -1228,6 +1256,44 @@ function Set-PencereKonumu {
     $win.Top  = $Ust
 }
 
+# Verilen konumdaki pencerenin üzerinde durduğu ekranın sınırları (DIP);
+# hiçbir ekranda tutulabilir bir parçası (40 DIP) görünmüyorsa $null.
+#
+# Tüm ekranları saran dikdörtgene (VirtualScreen*) bakmak yetmiyor: farklı
+# boyda iki ekranda o dikdörtgenin hiçbir ekrana denk gelmeyen köşeleri var.
+function Get-EkranSiniri {
+    param([double]$Sol, [double]$Ust)
+    $o = Get-DpiOlcegi
+    $pay = 40
+    $r = New-Object 'Widget.Win32+RECT'
+    $r.Left   = [int](($Sol + $pay) * $o)
+    $r.Top    = [int](($Ust + $pay) * $o)
+    $r.Right  = [Math]::Max($r.Left + 1, [int](($Sol + $win.ActualWidth - $pay) * $o))
+    $r.Bottom = [Math]::Max($r.Top + 1, [int](($Ust + $win.ActualHeight - $pay) * $o))
+    $ekran = [Widget.Win32]::MonitorFromRect([ref]$r, 0)   # MONITOR_DEFAULTTONULL
+    if ($ekran -eq [IntPtr]::Zero) { return $null }
+
+    $mi = New-Object 'Widget.Win32+MONITORINFO'
+    $mi.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($mi)
+    if (-not [Widget.Win32]::GetMonitorInfo($ekran, [ref]$mi)) { return $null }
+    return @{ Sol = $mi.rcMonitor.Left / $o; Ust = $mi.rcMonitor.Top / $o
+              Sag = $mi.rcMonitor.Right / $o; Alt = $mi.rcMonitor.Bottom / $o }
+}
+
+# Pencereyi ekranın içinde tutar. Boyut değişince (analog → dijital, planlama
+# şeridi) pencere sağa/aşağı büyüyor ve kenarda duruyorsa taşıyordu.
+#
+# $script:KonumSol/Ust DEĞİŞMİYOR: o, kullanıcının seçtiği yer. Yalnızca
+# görünen konum kaydırılıyor; pencere küçülünce kendiliğinden yerine döner.
+function Update-GorunenKonum {
+    $e = Get-EkranSiniri -Sol $script:KonumSol -Ust $script:KonumUst
+    if ($null -eq $e) { return }
+    $win.Left = [Math]::Max($e.Sol, [Math]::Min($script:KonumSol, $e.Sag - $win.ActualWidth))
+    $win.Top  = [Math]::Max($e.Ust, [Math]::Min($script:KonumUst, $e.Alt - $win.ActualHeight))
+}
+
+$win.Add_SizeChanged({ if ($null -eq $script:surukle) { Update-GorunenKonum } })
+
 function Set-VarsayilanKonum {
     $win.UpdateLayout()
     $g = if ([double]::IsNaN($win.ActualWidth) -or $win.ActualWidth -le 0) { 250 } else { $win.ActualWidth }
@@ -1239,10 +1305,20 @@ function Set-VarsayilanKonum {
 
 $script:surukle = $null
 
+# Sürüklemenin TEK bitiş yolu. Yakalama kaybolunca (Alt+Tab, sistem penceresi)
+# da buradan geçiyor; yoksa pencere yeni yerinde kalır ama konum kaydedilmezdi.
+function Complete-Surukleme {
+    if ($null -eq $script:surukle) { return }
+    $script:surukle = $null
+    $script:Ayar.sol = $script:KonumSol
+    $script:Ayar.ust = $script:KonumUst
+    Save-Ayarlar -Ayar $script:Ayar
+}
+
 $win.Add_MouseLeftButtonDown({
     $p = New-Object 'Widget.Win32+POINT'
     if ([Widget.Win32]::GetCursorPos([ref]$p)) {
-        $script:surukle = @{ mx = $p.X; my = $p.Y; sol = $script:KonumSol; ust = $script:KonumUst }
+        $script:surukle = @{ mx = $p.X; my = $p.Y; sol = $win.Left; ust = $win.Top }
         [void]$win.CaptureMouse()
     }
 })
@@ -1260,17 +1336,12 @@ $win.Add_MouseMove({
 
 $win.Add_MouseLeftButtonUp({
     if ($null -ne $script:surukle) {
-        $win.ReleaseMouseCapture()
-        $script:surukle = $null
-        $script:Ayar.sol = $script:KonumSol
-        $script:Ayar.ust = $script:KonumUst
-        Save-Ayarlar -Ayar $script:Ayar
+        $win.ReleaseMouseCapture()   # LostMouseCapture'ı hemen tetikler
+        Complete-Surukleme           # yakalama hiç alınamadıysa
     }
 })
 
-$win.Add_LostMouseCapture({
-    $script:surukle = $null
-})
+$win.Add_LostMouseCapture({ Complete-Surukleme })
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Menü olayları
@@ -1299,16 +1370,13 @@ $win.Add_LostMouseCapture({
 # Şehir menüleri kodla üretiliyor: 25 şehir × 2 satır = 50 XAML satırı yerine
 # tek kaynak. Widget klavye odağı almadığı için şehir ADI YAZILAMAZ, listeden
 # seçilir — eşik menüsündeki ile aynı kısıt.
-# TUZAK: Bu gövde bilerek ayrı bir fonksiyonda duruyor.
+# TUZAK: Olay işleyicilerinde .GetNewClosure() KULLANMAYIN.
 #
-# Menü tıklama işleyicisi .GetNewClosure() ile kuruluyor ve closure YENİ BİR
-# MODÜL KAPSAMINA bağlanıyor — orada `$script:` artık betiğin script kapsamı
-# değildir. Closure içinde `$script:Ayar.sehirUst = ...` yazmak `$null`a yazmak
-# demekti ve widget çöküyordu. Aynı sebeple `$script:TzUst` ataması da gerçek
-# betik değişkenine ulaşmıyordu.
-#
-# Closure artık yalnızca yerel değişkenleri ($Alan, $Kok) taşıyıp bu fonksiyonu
-# çağırıyor; `$script:` erişimi normal betik kapsamında kalıyor.
+# Closure yeni bir modül kapsamına bağlanır; orada ne `$script:` bu betiğin
+# değişkenleridir ne de betiğin işlevleri görünür. `-File` ile açılışta işlevler
+# global olduğundan sorun gizli kalıyor, ama Gezgin'deki "PowerShell ile
+# çalıştır" betiği `&` ile açar ve tıklama "Set-SehirSecimi tanınmıyor" diye
+# düşer. İşleyiciye gereken veri bunun yerine öğelerin Tag'inde taşınıyor.
 function Set-SehirSecimi {
     param([string]$Alan, [string]$Anahtar, $Kok)
 
@@ -1332,6 +1400,7 @@ function Build-SehirMenusu {
     param($Kok, [string]$Alan)
 
     $Kok.Items.Clear()
+    $Kok.Tag = $Alan
     foreach ($s in $SEHIRLER) {
         $mi = New-Object System.Windows.Controls.MenuItem
         $mi.Header = Get-SehirAdi $s
@@ -1340,8 +1409,8 @@ function Build-SehirMenusu {
         $mi.Tag = $s.Anahtar
         $mi.Add_Click({
             param($snd, $e)
-            Set-SehirSecimi -Alan $Alan -Anahtar ([string]$snd.Tag) -Kok $Kok
-        }.GetNewClosure())
+            Set-SehirSecimi -Alan $snd.Parent.Tag -Anahtar ([string]$snd.Tag) -Kok $snd.Parent
+        })
         [void]$Kok.Items.Add($mi)
     }
 }
@@ -1356,16 +1425,11 @@ Write-Tani ("sehir menusu: ust={0} alt={1} oge" -f `
 # girer ve butona basınca widget kayar.
 function Register-Dugme {
     param($Oge, [scriptblock]$Eylem)
-    $Oge.Add_MouseEnter({
-        param($s, $e)
-        $Oge.Background = Get-Firca (Get-MevcutSablon).PlanButonHover
-    }.GetNewClosure())
-    $Oge.Add_MouseLeave({
-        param($s, $e)
-        $Oge.Background = Get-Firca (Get-MevcutSablon).PlanButonZemin
-    }.GetNewClosure())
+    $Oge.Tag = $Eylem
+    $Oge.Add_MouseEnter({ param($s, $e) $s.Background = Get-Firca (Get-MevcutSablon).PlanButonHover })
+    $Oge.Add_MouseLeave({ param($s, $e) $s.Background = Get-Firca (Get-MevcutSablon).PlanButonZemin })
     $Oge.Add_MouseLeftButtonDown({ param($s, $e) $e.Handled = $true })
-    $Oge.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; & $Eylem }.GetNewClosure())
+    $Oge.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; & $s.Tag })
 }
 
 Register-Dugme (Get-Ogesi 'BtnEksi')  { Add-PlanDakika -15 }
@@ -1402,16 +1466,25 @@ $win.Add_MouseWheel({
 # ─────────────────────────────────────────────────────────────────────────────
 $script:OncekiBasili = $true
 
+# Tuşların durumu: Basili = şu an basılı, Basildi = son okumadan beri basıldı.
+# Yalnızca "şu an"a bakmak iki yoklama arasına düşen kısa tıklamayı kaçırıyordu.
+# Her tuş ayrı okunmalı (kısa devre yok): okumak "basıldı" bitini sıfırlar.
+function Read-TusDurumu {
+    param([int[]]$Kodlar)
+    $birlesik = 0
+    foreach ($k in $Kodlar) { $birlesik = $birlesik -bor [int][Widget.Win32]::GetAsyncKeyState($k) }
+    return @{ Basili = (($birlesik -band 0x8000) -ne 0); Basildi = (($birlesik -band 1) -ne 0) }
+}
+$FARE_TUSLARI = @(0x01, 0x02)   # sol, sağ
+
 $menuIzleyici = New-Object System.Windows.Threading.DispatcherTimer
-$menuIzleyici.Interval = [TimeSpan]::FromMilliseconds(100)
+$menuIzleyici.Interval = [TimeSpan]::FromMilliseconds(50)
 $menuIzleyici.Add_Tick({
     $menu = $win.ContextMenu
     if ($null -eq $menu -or -not $menu.IsOpen) { $menuIzleyici.Stop(); return }
 
-    $basili = ((([Widget.Win32]::GetAsyncKeyState(0x01) -band 0x8000) -ne 0) -or
-               (([Widget.Win32]::GetAsyncKeyState(0x02) -band 0x8000) -ne 0))
-
-    if ($basili -and -not $script:OncekiBasili) {
+    $fare = Read-TusDurumu $FARE_TUSLARI
+    if ($fare.Basildi -or ($fare.Basili -and -not $script:OncekiBasili)) {
         $p = New-Object 'Widget.Win32+POINT'
         if ([Widget.Win32]::GetCursorPos([ref]$p)) {
             $h = [Widget.Win32]::WindowFromPoint($p)
@@ -1423,11 +1496,12 @@ $menuIzleyici.Add_Tick({
             }
         }
     }
-    $script:OncekiBasili = $basili
+    $script:OncekiBasili = $fare.Basili
 })
 
 $win.ContextMenu.Add_Opened({
     $script:OncekiBasili = $true
+    [void](Read-TusDurumu $FARE_TUSLARI)   # menüyü açan tıklamayı unut
     # Kısayol dışarıdan (kur-/kaldir-baslangic.ps1 ya da elle) değişmiş
     # olabilir; tiki her açılışta dosya sisteminden tazeliyoruz.
     Sync-BaslangicTiki
@@ -1486,13 +1560,15 @@ try {
     $script:EkranIzleyici = [System.EventHandler]{
         param($gonderen, $olay)
         $win.Dispatcher.BeginInvoke([Action]{
-            if (-not (Test-PencereEkrandaMi -Sol $script:KonumSol -Ust $script:KonumUst)) {
+            if ($null -eq (Get-EkranSiniri -Sol $script:KonumSol -Ust $script:KonumUst)) {
                 Write-Tani ("ekran duzeni degisti; pencere disarida ({0},{1}) -> sifirlaniyor" -f `
                             $script:KonumSol, $script:KonumUst)
                 Set-VarsayilanKonum
                 $script:Ayar.sol = $script:KonumSol
                 $script:Ayar.ust = $script:KonumUst
                 Save-Ayarlar -Ayar $script:Ayar
+            } else {
+                Update-GorunenKonum   # çözünürlük küçüldüyse kenardan taşmasın
             }
         }) | Out-Null
     }
@@ -1570,21 +1646,12 @@ $win.Add_ContentRendered({
     Write-Tani ("OZTEST simdi      : {0}" -f (Get-OztestDurum))
 })
 
-function Test-PencereEkrandaMi {
-    param([double]$Sol, [double]$Ust)
-    $vx = [System.Windows.SystemParameters]::VirtualScreenLeft
-    $vy = [System.Windows.SystemParameters]::VirtualScreenTop
-    $vw = [System.Windows.SystemParameters]::VirtualScreenWidth
-    $vh = [System.Windows.SystemParameters]::VirtualScreenHeight
-
-    return ($Sol -ge $vx -and $Sol -lt ($vx + $vw - 50) -and `
-            $Ust -ge $vy -and $Ust -lt ($vy + $vh - 50))
-}
-
 $win.Add_SourceInitialized({
+    $win.UpdateLayout()   # ekran denetimi gerçek pencere boyutuna bakıyor
     if ($null -ne $script:Ayar.sol -and $null -ne $script:Ayar.ust -and `
-        (Test-PencereEkrandaMi -Sol ([double]$script:Ayar.sol) -Ust ([double]$script:Ayar.ust))) {
-        Set-PencereKonumu -Sol ([double]$script:Ayar.sol) -Ust ([double]$script:Ayar.ust)
+        $null -ne (Get-EkranSiniri -Sol $script:Ayar.sol -Ust $script:Ayar.ust)) {
+        Set-PencereKonumu -Sol $script:Ayar.sol -Ust $script:Ayar.ust
+        Update-GorunenKonum
     } else {
         Set-VarsayilanKonum
     }

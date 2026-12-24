@@ -59,8 +59,8 @@ powershell -ExecutionPolicy Bypass -File kaldir-baslangic.ps1
 
 Bu yalnızca `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup` altına bir
 kısayol koyar — kayıt defterine veya sistem ayarlarına dokunmaz. Kısayol
-doğrudan `powershell.exe -WindowStyle Hidden` çağırır; açılışta çok kısa bir
-konsol parlaması görülebilir.
+`conhost.exe` üzerinden `powershell.exe -WindowStyle Hidden` çağırır; açılışta
+çok kısa bir konsol parlaması görülebilir.
 
 > **Neden `.vbs` başlatıcı yok?** Bazı kurumsal uç-nokta koruma yazılımları
 > `.vbs` dosyası oluşturmayı engeller (`Permission denied`) — `powershell`'i
@@ -251,8 +251,8 @@ simge seçimini bozmaz.
 
 Sorun çıkarsa tanı günlüğü açılabilir:
 
-```bash
-set SAAT_TANI=1 && powershell -NoProfile -ExecutionPolicy Bypass -STA -File saat.ps1
+```bat
+set "SAAT_TANI=1" && powershell -NoProfile -ExecutionPolicy Bypass -STA -File saat.ps1
 ```
 
 Ek bayraklar: `SAAT_PLAN=1` planlama modu açık başlatır,
@@ -260,7 +260,20 @@ Ek bayraklar: `SAAT_PLAN=1` planlama modu açık başlatır,
 (dışarıdan fareyle test etmeyin — widget z-sırasının dibinde olduğu için
 tıklama üstteki pencereye gider).
 
+(Tırnaklar gerekli: `set SAAT_TANI=1 && ...` değere bir boşluk ekler ve günlük
+açılmaz.)
+
 Günlük: `%TEMP%\masaustu-saat-tani.log`
+
+## Testler
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\test-saat.ps1
+```
+
+Ek modül gerekmez. Her senaryo saati ayrı bir ayar klasörüyle açar; kendi
+ayarlarınıza dokunmaz. Koşarken ekranda birkaç saniyeliğine saat pencereleri
+görünür.
 
 ## Şekillendirilebilir nokta: `Get-GunDurumu`
 

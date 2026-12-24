@@ -86,7 +86,8 @@ shortcut actually exists, so it stays honest even if you run
 Both shortcuts go through `conhost.exe` rather than calling `powershell.exe`
 directly: when the default console host is Windows Terminal, `-WindowStyle
 Hidden` does nothing and an empty terminal is left sitting behind the clock.
-The script also hides and frees its own console at startup.
+The script also hides and frees its own console at startup. A console it shares
+with your shell is left visible.
 
 Only one copy runs at a time; launching it again exits quietly. Two copies
 both wrote `ayarlar.json`, so position and city choices overwrote each other.
@@ -158,6 +159,15 @@ city shows its repeated hour twice — which is what its clocks actually do —
 and the difference readout flips at the right moment.
 
 **Configuration** lives in `%APPDATA%\MasaustuSaat\ayarlar.json`.
+
+## Tests
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\test-saat.ps1
+```
+
+No extra modules. Each scenario opens the real clock in its own process with an
+isolated settings folder, so a few clock windows flash on screen while it runs.
 
 ## Uninstall
 
